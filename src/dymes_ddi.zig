@@ -132,7 +132,7 @@ fn parseCmdLine(allocator: Allocator) !ParsedState {
         \\-r, --logformat <str>    Logging format. One of ("json", "text")
         \\-i, --input <str>        Specify a file to read and import the data from, must be valid JSON containing a list of message objects
         \\-s, --start <str>        Specify a 26 character encoded ULID (e.g 01K7068MQWRDT23X6TK4QCT5NS) to begin importing from
-        \\-H, --host <str>        Dymes node host name
+        \\-H, --host <str>         Dymes node host name
         \\-p, --port <u16>         Dymes node port number
     );
 
