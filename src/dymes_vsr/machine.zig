@@ -39,6 +39,8 @@ const VsrOpResponse = vsr_ops.VsrOpResponse;
 const VsrOpType = vsr_ops.VsrOpType;
 const VsrAppendOp = vsr_ops.VsrAppendOp;
 const VsrAppendResponse = vsr_ops.VsrAppendResponse;
+const VsrPing = vsr_msg.VsrPing;
+const VsrPong = vsr_msg.VsrPong;
 
 const VsrOpLog = vsr_ops.VsrOpLog;
 
@@ -305,6 +307,8 @@ pub const VsrStateMachine = struct {
                 .vsr_sv => |_vsr_sv| try self.startView(_vsr_sv),
                 .vsr_gs => |_vsr_gs| try self.getState(_vsr_gs),
                 .vsr_ns => |_vsr_ns| try self.newState(_vsr_ns),
+                .vsr_ping => |_vsr_ping| try self.ping(_vsr_ping),
+                .vsr_pong => |_vsr_pong| try self.pong(_vsr_pong),
             }
         }
         return vsr_messages.len > 0;
@@ -772,6 +776,45 @@ pub const VsrStateMachine = struct {
             .msg("Received VsrReply")
             .int("view_no", vsr_reply.view_no)
             .int("request_no", vsr_reply.request_no)
+            .log();
+    }
+
+    pub fn ping(self: *VsrStateMachine, vsr_ping: VsrPing) MachineError!void {
+        self.logger.fine()
+            .ctx("PING")
+            .msg("Received VsrPing")
+            .int("replica_no", self.state.replica_no)
+            .int("view_no", self.state.view_no)
+            .int("client_id", vsr_ping.client_id)
+            .int("request_no", vsr_ping.request_no)
+            .log();
+
+        var pong_msg: VsrMessage = .{
+            .vsr_pong = VsrPong.init(self.state.view_no, self.state.replica_no, vsr_ping.request_no),
+        };
+        defer pong_msg.deinit(self.allocs);
+
+        try self.transport.sendToClient(&pong_msg);
+
+        self.logger.fine()
+            .ctx("PING")
+            .msg("Sent VsrPong")
+            .int("replica_no", self.state.replica_no)
+            .int("view_no", self.state.view_no)
+            .int("client_id", vsr_ping.client_id)
+            .int("request_no", vsr_ping.request_no)
+            .log();
+    }
+
+    pub fn pong(self: *VsrStateMachine, vsr_pong: VsrPong) MachineError!void {
+        self.logger.fine()
+            .ctx("PONG")
+            .msg("Received VsrPong (ignored in replica state machine)")
+            .int("replica_no", self.state.replica_no)
+            .int("our_view_no", self.state.view_no)
+            .int("their_view_no", vsr_pong.view_no)
+            .int("replica_no", vsr_pong.replica_no)
+            .int("request_no", vsr_pong.request_no)
             .log();
     }
 

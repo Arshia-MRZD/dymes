@@ -31,6 +31,8 @@ const Allocators = vsr_wire.Allocators;
 const VsrMessage = vsr_msg.VsrMessage;
 const VsrRequest = vsr_msg.VsrRequest;
 const VsrReply = vsr_msg.VsrReply;
+const VsrPing = vsr_msg.VsrPing;
+const VsrPong = vsr_msg.VsrPong;
 
 const VsrOpResponse = vsr_ops.VsrOpResponse;
 const VsrOpType = vsr_ops.VsrOpType;
@@ -68,6 +70,9 @@ const Engine = dymes_engine.Engine;
 // Log level for embedded tests
 const module_tests_log_level = logging.LogLevel.none;
 
+const default_idle_ping_interval_ms: i64 = 1_000;
+const heartbeat_client_id: ClientId = std.math.maxInt(ClientId);
+
 pub const AppendCompletionEntry = struct {
     request_no: RequestNumber,
     future_ulid: *FutureUlid,
@@ -98,6 +103,9 @@ pub const VsrClientProxy = struct {
     view_no: ViewNumber,
 
     last_msg_ms: i64,
+    last_ping_ms: i64,
+    idle_ping_interval_ms: i64,
+    next_heartbeat_request_no: RequestNumber,
 
     completion_mtx: std.Thread.Mutex,
     completion_map: CompletionMap,
@@ -161,6 +169,9 @@ pub const VsrClientProxy = struct {
             .replica_no = replica_no,
             .view_no = 0,
             .last_msg_ms = std.time.milliTimestamp(),
+            .last_ping_ms = std.time.milliTimestamp(),
+            .idle_ping_interval_ms = default_idle_ping_interval_ms,
+            .next_heartbeat_request_no = 0,
             .completion_map = completion_map,
             .completion_mtx = .{},
         };
@@ -190,10 +201,12 @@ pub const VsrClientProxy = struct {
         const poll_ms: usize = self.tick_duration;
         const current_ms = std.time.milliTimestamp();
         const vsr_messages: []vsr_msg.VsrMessage = try self.transport.poll(poll_ms) orelse {
-            // Take action if we've been left idle too long
-            // TODO: Client/Replica PING/PONG
-
-            // const idle_ms = current_ms - self.last_msg_ms;
+            const idle_ms = current_ms - self.last_msg_ms;
+            const since_ping_ms = current_ms - self.last_ping_ms;
+            if (idle_ms >= self.idle_ping_interval_ms and since_ping_ms >= self.idle_ping_interval_ms) {
+                try self.pingHeartbeat();
+                return true;
+            }
             return false;
         };
 
@@ -207,6 +220,7 @@ pub const VsrClientProxy = struct {
         for (vsr_messages) |_vsr_msg| {
             switch (_vsr_msg) {
                 .vsr_reply => |_vsr_reply| try self.reply(_vsr_reply),
+                .vsr_pong => |_vsr_pong| try self.pong(_vsr_pong),
                 else => {
                     self.logger.warn()
                         .msg("Received unexpected VSR message")
@@ -283,6 +297,43 @@ pub const VsrClientProxy = struct {
         };
     }
 
+    pub fn ping(self: *VsrClientProxy, client_id: ClientId, request_no: RequestNumber) ProxyError!void {
+        self.logger.fine()
+            .ctx("PING")
+            .msg("Sending VsrPing")
+            .int("replica_no", self.replica_no)
+            .int("our_view_no", self.view_no)
+            .int("client_id", client_id)
+            .int("request_no", request_no)
+            .log();
+
+        var ping_msg: VsrMessage = .{
+            .vsr_ping = .{
+                .client_id = client_id,
+                .request_no = request_no,
+            },
+        };
+        defer ping_msg.deinit(self.allocs);
+
+        try self.transport.sendToReplica(&ping_msg);
+    }
+
+    fn pong(self: *VsrClientProxy, vsr_pong: VsrPong) ProxyError!void {
+        self.logger.fine()
+            .ctx("PONG")
+            .msg("Received VsrPong")
+            .int("replica_no", self.replica_no)
+            .int("our_view_no", self.view_no)
+            .int("their_view_no", vsr_pong.view_no)
+            .int("their_replica_no", vsr_pong.replica_no)
+            .int("request_no", vsr_pong.request_no)
+            .log();
+
+        if (vsr_pong.view_no > self.view_no) {
+            self.view_no = vsr_pong.view_no;
+        }
+    }
+
     /// Handles VsrReply <REPLY> in client proxy.
     fn reply(self: *VsrClientProxy, vsr_reply: VsrReply) ProxyError!void {
         self.logger.fine()
@@ -331,6 +382,12 @@ pub const VsrClientProxy = struct {
             .int("client_id", vsr_reply.client_id)
             .int("request_no", vsr_reply.request_no)
             .log();
+    }
+
+    fn pingHeartbeat(self: *VsrClientProxy) ProxyError!void {
+        self.next_heartbeat_request_no += 1;
+        try self.ping(heartbeat_client_id, self.next_heartbeat_request_no);
+        self.last_ping_ms = std.time.milliTimestamp();
     }
 };
 
@@ -503,4 +560,112 @@ test "VsrClientProxy.requestReply" {
     }
 
     try testing.expectEqual(msg_id, try future_ulid.get(100));
+}
+
+test "VsrClientProxy.pingPong" {
+    std.debug.print("test.VsrClientProxy.pingPong\n", .{});
+    const allocator = testing.allocator;
+    const out_buffer = try allocator.alloc(u8, 2048);
+    defer allocator.free(out_buffer);
+    var stderr_writer = std.fs.File.stderr().writer(out_buffer);
+
+    const prev_default_logging_filter_level = logging.default_logging_filter_level;
+    defer logging.default_logging_filter_level = prev_default_logging_filter_level;
+    logging.default_logging_filter_level = module_tests_log_level;
+
+    try logging.init(allocator, &stderr_writer);
+    defer logging.deinit();
+
+    var logger = logging.logger("VsrClientProxy.pingPong");
+
+    var frame_allocator_holder = dymes_msg.FrameAllocator.init(allocator);
+    const frame_allocator = frame_allocator_holder.allocator();
+
+    const allocs: Allocators = .{
+        .gpa = allocator,
+        .msg_frame_allocator = frame_allocator,
+    };
+
+    const zimq_context: *zimq.Context = try .init();
+    defer zimq_context.deinit();
+
+    var replica_push_zsock = zimq.Socket.init(zimq_context, .push) catch |e| return switch (e) {
+        zimq.Socket.InitError.TooManyOpenFiles => TransportCreationError.LimitReached,
+        zimq.Socket.InitError.InvalidContext => TransportCreationError.IllegalArgument,
+        zimq.Socket.InitError.Unexpected => TransportCreationError.OtherCreationFailure,
+    };
+    defer replica_push_zsock.deinit();
+    replica_push_zsock.connect(vsr_transport.local_client_proxy_endpoint) catch return TransportCreationError.ConnectFailure;
+
+    var replica_pull_zsock = zimq.Socket.init(zimq_context, .pull) catch |e| return switch (e) {
+        zimq.Socket.InitError.TooManyOpenFiles => TransportCreationError.LimitReached,
+        zimq.Socket.InitError.InvalidContext => TransportCreationError.IllegalArgument,
+        zimq.Socket.InitError.Unexpected => TransportCreationError.OtherCreationFailure,
+    };
+    defer replica_pull_zsock.deinit();
+    {
+        const inproc_replica_endpoint_name = try vsr_transport.inprocEndpointName(allocs.gpa, 0);
+        defer allocs.gpa.free(inproc_replica_endpoint_name);
+        replica_pull_zsock.bind(inproc_replica_endpoint_name) catch return TransportCreationError.BindFailure;
+    }
+
+    var replica_poller = zimq.Poller.init() catch return TransportCreationError.OutOfMemory;
+    defer replica_poller.deinit();
+    replica_poller.add(replica_pull_zsock, null, .in) catch |e| return switch (e) {
+        error.SocketInvalid => TransportCreationError.IllegalArgument,
+        error.TooManyFilesPolled => TransportCreationError.LimitReached,
+        error.NoMemory => TransportCreationError.OutOfMemory,
+        error.SocketAdded, error.Unexpected => TransportCreationError.OtherCreationFailure,
+    };
+
+    const vsr_cfg: VsrConfiguration = cfg_val: {
+        var vsr_cfg_bld = VsrConfiguration.Builder.init();
+        defer vsr_cfg_bld.deinit(allocs.gpa);
+
+        try vsr_cfg_bld.withReplica(allocs.gpa, "localhost", 1541);
+        try vsr_cfg_bld.withReplica(allocs.gpa, "localhost", 1542);
+        try vsr_cfg_bld.withReplica(allocs.gpa, "localhost", 1543);
+
+        break :cfg_val try vsr_cfg_bld.build(allocs.gpa);
+    };
+    defer vsr_cfg.deinit(allocs.gpa);
+
+    var client_proxy = try VsrClientProxy.init(allocs, zimq_context, 100, 0, vsr_cfg);
+    defer client_proxy.deinit();
+
+    const client_id: ClientId = 1234;
+    const request_no: RequestNumber = 99;
+
+    try client_proxy.ping(client_id, request_no);
+
+    var wire_buffer: [1024]u8 = undefined;
+
+    {
+        const polled_msg = try vsr_transport.pollHelper(allocs, logger, replica_poller, 500) orelse return error.Unexpected;
+        defer allocs.gpa.free(polled_msg);
+
+        for (polled_msg) |*_message| {
+            defer _message.deinit(allocs);
+            switch (_message.*) {
+                .vsr_ping => |vsr_ping| {
+                    const vsr_pong_msg: VsrMessage = .{
+                        .vsr_pong = VsrPong.init(7, 0, vsr_ping.request_no),
+                    };
+                    try vsr_transport.sendToNodeHelper(
+                        logger,
+                        replica_push_zsock,
+                        &wire_buffer,
+                        &vsr_pong_msg,
+                    );
+                },
+                else => {},
+            }
+        }
+    }
+
+    while (try client_proxy.tick()) {
+        logger.fine().msg("Ticking client proxy...").log();
+    }
+
+    try testing.expectEqual(@as(ViewNumber, 7), client_proxy.view_no);
 }

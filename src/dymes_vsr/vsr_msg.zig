@@ -769,6 +769,182 @@ test "VsrCommit.wire" {
     try testing.expectEqual(vsr_commit, unmarshalled_vsr_commit);
 }
 
+pub const VsrPing = struct {
+    client_id: ClientId,
+    request_no: RequestNumber,
+
+    pub fn init(client_id: ClientId, request_no: RequestNumber) VsrPing {
+        return .{ .client_id = client_id, .request_no = request_no };
+    }
+
+    pub inline fn clone(self: *const VsrPing) AllocationError!VsrPing {
+        return self.*;
+    }
+
+    pub fn format(self: *const VsrPing, writer: *std.Io.Writer) !void {
+        try writer.print("{{client_id={d},request_no={d}}}", .{ self.client_id, self.request_no });
+    }
+
+    pub inline fn calcSize(_: *const VsrPing) usize {
+        return @sizeOf(ClientId) + @sizeOf(RequestNumber);
+    }
+
+    pub fn marshal(self: *const VsrPing, writer: *std.Io.Writer) MarshallingError!usize {
+        const cb = self.calcSize();
+        writer.writeInt(ClientId, self.client_id, .little) catch return MarshallingError.WriteFailed;
+        writer.writeInt(RequestNumber, self.request_no, .little) catch return MarshallingError.WriteFailed;
+        return cb;
+    }
+
+    pub fn unmarshal(reader: *std.Io.Reader) UnmarshallingError!VsrPing {
+        const client_id = reader.takeInt(ClientId, .little) catch return UnmarshallingError.ReadFailed;
+        const request_no = reader.takeInt(RequestNumber, .little) catch return UnmarshallingError.ReadFailed;
+        return .{ .client_id = client_id, .request_no = request_no };
+    }
+};
+
+test "VsrPing.wire" {
+    std.debug.print("test.VsrPing.wire\n", .{});
+    const allocator = testing.allocator;
+    const out_buffer = try allocator.alloc(u8, 2048);
+    defer allocator.free(out_buffer);
+    var stderr_writer = std.fs.File.stderr().writer(out_buffer);
+
+    const prev_default_logging_filter_level = logging.default_logging_filter_level;
+    defer logging.default_logging_filter_level = prev_default_logging_filter_level;
+    logging.default_logging_filter_level = module_tests_log_level;
+
+    try logging.init(allocator, &stderr_writer);
+    defer logging.deinit();
+
+    var logger = logging.logger("test.VsrPing.wire");
+
+    logger.debug()
+        .msg("Preparing VsrPing")
+        .log();
+
+    const client_id: ClientId = 1066;
+    const request_no: RequestNumber = 1234;
+
+    const vsr_ping = VsrPing.init(client_id, request_no);
+
+    const ping_clone = try vsr_ping.clone();
+    try testing.expectEqual(vsr_ping, ping_clone);
+
+    logger.debug()
+        .msg("Marshalling VsrPing")
+        .any("vsr_ping", vsr_ping)
+        .log();
+
+    const wire_buffer = try allocator.alloc(u8, vsr_ping.calcSize());
+    defer allocator.free(wire_buffer);
+
+    var wire_writer = std.Io.Writer.fixed(wire_buffer);
+    const cb_marshalled = try vsr_ping.marshal(&wire_writer);
+    assert(cb_marshalled == vsr_ping.calcSize());
+    try wire_writer.flush();
+
+    var wire_reader = std.Io.Reader.fixed(wire_buffer);
+    const unmarshalled_ping = try VsrPing.unmarshal(&wire_reader);
+
+    logger.debug()
+        .msg("Unmarshalled VsrPing")
+        .any("unmarshalled_ping", unmarshalled_ping)
+        .log();
+
+    try testing.expectEqual(vsr_ping, unmarshalled_ping);
+}
+
+pub const VsrPong = struct {
+    view_no: ViewNumber,
+    replica_no: ReplicaNumber,
+    request_no: RequestNumber,
+
+    pub fn init(view_no: ViewNumber, replica_no: ReplicaNumber, request_no: RequestNumber) VsrPong {
+        return .{ .view_no = view_no, .replica_no = replica_no, .request_no = request_no };
+    }
+
+    pub inline fn clone(self: *const VsrPong) AllocationError!VsrPong {
+        return self.*;
+    }
+
+    pub fn format(self: *const VsrPong, writer: *std.Io.Writer) !void {
+        try writer.print("{{view_no={d},replica_no={d},request_no={d}}}", .{ self.view_no, self.replica_no, self.request_no });
+    }
+
+    pub inline fn calcSize(_: *const VsrPong) usize {
+        return @sizeOf(ViewNumber) + @sizeOf(ReplicaNumber) + @sizeOf(RequestNumber);
+    }
+
+    pub fn marshal(self: *const VsrPong, writer: *std.Io.Writer) MarshallingError!usize {
+        const cb = self.calcSize();
+        writer.writeInt(ViewNumber, self.view_no, .little) catch return MarshallingError.WriteFailed;
+        writer.writeInt(ReplicaNumber, self.replica_no, .little) catch return MarshallingError.WriteFailed;
+        writer.writeInt(RequestNumber, self.request_no, .little) catch return MarshallingError.WriteFailed;
+        return cb;
+    }
+
+    pub fn unmarshal(reader: *std.Io.Reader) UnmarshallingError!VsrPong {
+        const view_no = reader.takeInt(ViewNumber, .little) catch return UnmarshallingError.ReadFailed;
+        const replica_no = reader.takeInt(ReplicaNumber, .little) catch return UnmarshallingError.ReadFailed;
+        const request_no = reader.takeInt(RequestNumber, .little) catch return UnmarshallingError.ReadFailed;
+        return .{ .view_no = view_no, .replica_no = replica_no, .request_no = request_no };
+    }
+};
+
+test "VsrPong.wire" {
+    std.debug.print("test.VsrPong.wire\n", .{});
+    const allocator = testing.allocator;
+    const out_buffer = try allocator.alloc(u8, 2048);
+    defer allocator.free(out_buffer);
+    var stderr_writer = std.fs.File.stderr().writer(out_buffer);
+
+    const prev_default_logging_filter_level = logging.default_logging_filter_level;
+    defer logging.default_logging_filter_level = prev_default_logging_filter_level;
+    logging.default_logging_filter_level = module_tests_log_level;
+
+    try logging.init(allocator, &stderr_writer);
+    defer logging.deinit();
+
+    var logger = logging.logger("test.VsrPong.wire");
+
+    logger.debug()
+        .msg("Preparing VsrPong")
+        .log();
+
+    const view_no: ViewNumber = 2;
+    const replica_no: ReplicaNumber = 1;
+    const request_no: RequestNumber = 4321;
+
+    const vsr_pong = VsrPong.init(view_no, replica_no, request_no);
+
+    const pong_clone = try vsr_pong.clone();
+    try testing.expectEqual(vsr_pong, pong_clone);
+
+    logger.debug()
+        .msg("Marshalling VsrPong")
+        .any("vsr_pong", vsr_pong)
+        .log();
+
+    const wire_buffer = try allocator.alloc(u8, vsr_pong.calcSize());
+    defer allocator.free(wire_buffer);
+
+    var wire_writer = std.Io.Writer.fixed(wire_buffer);
+    const cb_marshalled = try vsr_pong.marshal(&wire_writer);
+    assert(cb_marshalled == vsr_pong.calcSize());
+    try wire_writer.flush();
+
+    var wire_reader = std.Io.Reader.fixed(wire_buffer);
+    const unmarshalled_pong = try VsrPong.unmarshal(&wire_reader);
+
+    logger.debug()
+        .msg("Unmarshalled VsrPong")
+        .any("unmarshalled_pong", unmarshalled_pong)
+        .log();
+
+    try testing.expectEqual(vsr_pong, unmarshalled_pong);
+}
+
 /// `Start-View-Change` (SVC) message.
 ///
 /// Triggered when a replica detects the primary is unavailable (no `VsrPrepare` or `VsrCommit` seen within timeout).
@@ -1598,6 +1774,8 @@ pub const VsrMessageType = enum {
     vsr_sv,
     vsr_gs,
     vsr_ns,
+    vsr_ping,
+    vsr_pong,
 };
 
 /// VSR message wrapper.
@@ -1615,6 +1793,8 @@ pub const VsrMessage = union(VsrMessageType) {
     vsr_sv: VsrStartView,
     vsr_gs: VsrGetState,
     vsr_ns: VsrNewState,
+    vsr_ping: VsrPing,
+    vsr_pong: VsrPong,
 
     /// De-initializes the VSR message, releasing resources.
     pub fn deinit(self: *VsrMessage, allocs: Allocators) void {
@@ -1629,6 +1809,8 @@ pub const VsrMessage = union(VsrMessageType) {
             .vsr_sv => |*_vsr_sv| _vsr_sv.deinit(allocs),
             .vsr_gs => |_| {},
             .vsr_ns => |*_vsr_ns| _vsr_ns.deinit(allocs),
+            .vsr_ping => |_| {},
+            .vsr_pong => |_| {},
         }
     }
 
@@ -1647,6 +1829,8 @@ pub const VsrMessage = union(VsrMessageType) {
             .vsr_sv => |_vsr_sv| .{ .vsr_sv = try _vsr_sv.clone(allocs) },
             .vsr_gs => |_vsr_gs| .{ .vsr_gs = _vsr_gs },
             .vsr_ns => |_vsr_ns| .{ .vsr_ns = try _vsr_ns.clone(allocs) },
+            .vsr_ping => |_vsr_ping| .{ .vsr_ping = _vsr_ping },
+            .vsr_pong => |_vsr_pong| .{ .vsr_pong = _vsr_pong },
         };
     }
 
@@ -1663,6 +1847,8 @@ pub const VsrMessage = union(VsrMessageType) {
             .vsr_sv => |_vsr_sv| try _vsr_sv.format(writer),
             .vsr_gs => |_vsr_gs| try _vsr_gs.format(writer),
             .vsr_ns => |_vsr_ns| try _vsr_ns.format(writer),
+            .vsr_ping => |_vsr_ping| try _vsr_ping.format(writer),
+            .vsr_pong => |_vsr_pong| try _vsr_pong.format(writer),
         }
     }
 
@@ -1680,6 +1866,8 @@ pub const VsrMessage = union(VsrMessageType) {
             .vsr_sv => |_vsr_sv| _vsr_sv.calcSize(),
             .vsr_gs => |_vsr_gs| _vsr_gs.calcSize(),
             .vsr_ns => |_vsr_ns| _vsr_ns.calcSize(),
+            .vsr_ping => |_vsr_ping| _vsr_ping.calcSize(),
+            .vsr_pong => |_vsr_pong| _vsr_pong.calcSize(),
         };
     }
 
@@ -1698,6 +1886,8 @@ pub const VsrMessage = union(VsrMessageType) {
             .vsr_sv => |_vsr_sv| _vsr_sv.marshal(writer),
             .vsr_gs => |_vsr_gs| _vsr_gs.marshal(writer),
             .vsr_ns => |_vsr_ns| _vsr_ns.marshal(writer),
+            .vsr_ping => |_vsr_ping| _vsr_ping.marshal(writer),
+            .vsr_pong => |_vsr_pong| _vsr_pong.marshal(writer),
         };
     }
 
@@ -1718,6 +1908,8 @@ pub const VsrMessage = union(VsrMessageType) {
             .vsr_sv => .{ .vsr_sv = try VsrStartView.unmarshal(allocs, reader) },
             .vsr_gs => .{ .vsr_gs = try VsrGetState.unmarshal(reader) },
             .vsr_ns => .{ .vsr_ns = try VsrNewState.unmarshal(allocs, reader) },
+            .vsr_ping => .{ .vsr_ping = try VsrPing.unmarshal(reader) },
+            .vsr_pong => .{ .vsr_pong = try VsrPong.unmarshal(reader) },
         };
     }
 };
